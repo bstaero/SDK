@@ -64,11 +64,15 @@ uint8_t simulatedCANRead(uint8_t p) {
 		return 0;
 	}
 
-	uint16_t num_read = can_interface[p-1]->read(can_rx_buffer[p-1],CAN_BUF_SIZE);
+	uint16_t num_read, total = 0;
+	// drain everything queued, a slow caller otherwise overflows the serial buffer
+	do {
+	num_read = can_interface[p-1]->read(can_rx_buffer[p-1],CAN_BUF_SIZE);
 	if(num_read == 65535) { // FIXME - deals with -1 returned,but should return an int16_t all of the way through if we want to do this
 		is_interface_open[p-1] = can_interface[p-1]->open();
 		return 0;
 	}
+	total += num_read;
 
 	if(num_read > 0) {
 
@@ -100,8 +104,9 @@ uint8_t simulatedCANRead(uint8_t p) {
 		}
 
 	}
+	} while(num_read == CAN_BUF_SIZE);
 
-	return num_read;
+	return total;
 }
 
 uint8_t simulatedCANWrite(uint8_t p, uint32_t id, void *data, uint8_t size) {
