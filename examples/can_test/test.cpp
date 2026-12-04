@@ -98,7 +98,8 @@ void zeroAcutators() {
 	for(uint8_t i=0; i<16; i++) {
 		if( (actuator_types[i] == ACT_L_THROTTLE) ||
 				(actuator_types[i] == ACT_R_THROTTLE) ||
-				(actuator_types[i] == ACT_ROTOR) ) {
+				(actuator_types[i] == ACT_ROTOR) ||
+				(actuator_types[i] == ACT_UNUSED && (replay_motor_mask & (1 << i))) ) {
 			actuators[i] = 1000;
 		} else {
 			actuators[i] = 1500;
@@ -215,7 +216,8 @@ void updateTest() {
 	for(uint8_t i=0; i<16; i++) {
 		if( (actuator_types[i] == ACT_L_THROTTLE) ||
 				(actuator_types[i] == ACT_R_THROTTLE) ||
-				(actuator_types[i] == ACT_ROTOR) ) {
+				(actuator_types[i] == ACT_ROTOR) ||
+				(actuator_types[i] == ACT_UNUSED && (replay_motor_mask & (1 << i))) ) {
 			if(is_triggering && (is_triggering_ch) == i) {
 				actuators[i] = 1100;
 			} else {

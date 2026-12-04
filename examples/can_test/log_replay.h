@@ -24,6 +24,7 @@
 // Replay time bounds (seconds relative to start of log, -1 = not set)
 extern float replay_start_s;
 extern float replay_stop_s;
+extern uint16_t replay_motor_mask;
 
 // Returns true if replay mode was entered and has now exited back to menu
 bool runLogReplay(const char * filename);
