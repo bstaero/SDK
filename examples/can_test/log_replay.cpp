@@ -22,6 +22,10 @@
 #include "bridge.h"
 #include "comm_packets.h"
 #include "bst_packet.h"
+#include "simulated_can.h"
+#include "comm_interface.h"
+
+extern CommunicationsInterface * comm_interface;
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +40,7 @@ using namespace bst::comms;
 // ── user-specified time bounds (seconds relative to log start, -1 = unset) ──
 float replay_start_s = -1.0f;
 float replay_stop_s  = -1.0f;
+uint16_t replay_motor_mask = (1 << 0) | (1 << 3) | (1 << 6);
 
 // ── log entry ────────────────────────────────────────────────────────────────
 typedef struct {
@@ -43,10 +48,18 @@ typedef struct {
 	uint16_t usec[16];     // actuator microseconds (cast from int16_t)
 } LogActuatorEntry_t;
 
+typedef struct {
+	float time_s;
+	float value;
+} LogKillEntry_t;
+
+static LogKillEntry_t * kill_entries = NULL;
+static uint32_t         n_kill = 0;
+
 // ── forward declarations ─────────────────────────────────────────────────────
 static bool     parseLogFile(const char * filename,
                              LogActuatorEntry_t ** entries, uint32_t * count);
-static void     sendSafetyOff(void);
+static void     sendSafetyOff(const uint16_t * last);
 static void     printProgress(float cur_s, float total_s,
                               const uint16_t * usec, bool paused);
 static bool     replayInputAvailable(void);
@@ -54,13 +67,8 @@ static bool     replayInputAvailable(void);
 // ── progress bar width ───────────────────────────────────────────────────────
 #define BAR_WIDTH 40
 
-// ── key codes ────────────────────────────────────────────────────────────────
-#define KEY_ESC    27
-#define KEY_CTRL_C 3
-#define KEY_SPACE  ' '
-
-// ── skip amount ──────────────────────────────────────────────────────────────
-#define SKIP_SEC 10.0f
+// 2050 VTOL ACTUATOR_TASK_INTERVAL
+#define REPLAY_PERIOD_NS 3000000L
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  parseLogFile  –  read a BST .bin log and extract actuator entries
@@ -114,6 +122,9 @@ static bool parseLogFile(const char * filename,
 
 			if(pkt_type == ACTUATORS_VALUES && pkt_size == 32)
 				n_act++;
+			if(pkt_type == CONTROL_COMMAND && pkt_size == sizeof(Command_t)
+					&& buf[i+6] == CMD_ENGINE_KILL)
+				n_kill++;
 
 			i += total;
 		} else {
@@ -136,11 +147,14 @@ static bool parseLogFile(const char * filename,
 		return false;
 	}
 
+	kill_entries = n_kill ? (LogKillEntry_t *)malloc(n_kill * sizeof(LogKillEntry_t)) : NULL;
+	uint32_t kidx = 0;
+
 	// ── second pass: extract ──────────────────────────────────────────────
 	float    last_state_time = 0.0f;
 	uint32_t idx = 0;
 	i = 0;
-	while(i < file_size - 8 && idx < n_act) {
+	while(i < file_size - 8) {
 		if(buf[i] == 0x55 && buf[i+1] == 0x24) {
 			uint8_t  pkt_type = buf[i+2];
 			uint16_t pkt_size = buf[i+4] | ((uint16_t)buf[i+5] << 8);
@@ -153,8 +167,15 @@ static bool parseLogFile(const char * filename,
 				memcpy(&last_state_time, &buf[i+6], sizeof(float));
 			}
 
+			if(pkt_type == CONTROL_COMMAND && pkt_size == sizeof(Command_t)
+					&& buf[i+6] == CMD_ENGINE_KILL && kidx < n_kill) {
+				kill_entries[kidx].time_s = last_state_time;
+				memcpy(&kill_entries[kidx].value, &buf[i+7], sizeof(float));
+				kidx++;
+			}
+
 			// Actuators_t – int16_t usec[16]
-			if(pkt_type == ACTUATORS_VALUES && pkt_size == 32) {
+			if(pkt_type == ACTUATORS_VALUES && pkt_size == 32 && idx < n_act) {
 				e[idx].time_s = last_state_time;
 
 				int16_t raw[16];
@@ -173,17 +194,28 @@ static bool parseLogFile(const char * filename,
 
 	free(buf);
 
+	n_kill   = kidx;
 	*entries = e;
 	*count   = idx;
 	return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  sendSafetyOff  –  zero actuators (throttle=1000, servos=1500)
+//  sendSafetyOff  –  motors to 1000, servos hold, engine kill until the PSD
+//  has had time to drop the ESC enables (it waits up to 1 s for the disarm)
 // ─────────────────────────────────────────────────────────────────────────────
-static void sendSafetyOff(void)
+static void sendSafetyOff(const uint16_t * last)
 {
-	zeroAcutators();
+	uint16_t usec[16];
+	for(uint8_t ch = 0; ch < 16; ch++)
+		usec[ch] = (replay_motor_mask & (1 << ch)) ? 1000 : last[ch];
+
+	for(int n = 0; n < 75; n++) {
+		BRIDGE_SendActuatorPkt(1, usec);
+		BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, 1.0f);
+		simulatedCANRead(1);
+		usleep(20000);
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -299,119 +331,115 @@ bool runLogReplay(const char * filename)
 	printf("Replay window: %d:%02d - %d:%02d  (%u entries, %.1f s)\n",
 			ss_min, ss_sec, ee_min, ee_sec, win_count, duration);
 
-	printf("\nReplay controls:\n");
-	printf("  SPACE  : pause / resume\n");
-	printf("  >      : skip forward  %ds\n", (int)SKIP_SEC);
-	printf("  <      : skip backward %ds\n", (int)SKIP_SEC);
-	printf("  ESC    : stop replay, return to menu\n");
-	printf("  q/^C   : quit program (motors off)\n");
-	printf("\nStarting replay ...\n\n");
+	float kill_state = 1.0f;
+	uint32_t kill_idx = 0;
+	while(kill_idx < n_kill && kill_entries[kill_idx].time_s <= start_time)
+		kill_state = kill_entries[kill_idx++].value;
 
-	// clock reference
+	printf("Engine kill events in window:\n");
+	for(uint32_t k = kill_idx; k < n_kill && kill_entries[k].time_s <= end_time; k++)
+		printf("  %8.2f s  kill=%.0f\n", kill_entries[k].time_s, kill_entries[k].value);
+	printf("Motor channels:");
+	for(uint8_t ch = 0; ch < 16; ch++)
+		if(replay_motor_mask & (1 << ch)) printf(" %u", ch);
+	printf("\n\n  ANY KEY : KILL (motors 1000 + engine kill), back to menu\n");
+	printf("\nPress ENTER to start, any other key to cancel ...\n");
+	fflush(stdout);
+	while(!replayInputAvailable()) {
+		simulatedCANRead(1);
+		usleep(10000);
+	}
+	if(getchar() != '\n') {
+		printf("Cancelled.\n");
+		free(entries);
+		free(kill_entries);
+		kill_entries = NULL;
+		return true;
+	}
+
+	if(comm_interface == NULL || !comm_interface->isConnected()) {
+		printf("ERROR: link to the CAN bridge is not open, not replaying.\n");
+		free(entries);
+		free(kill_entries);
+		kill_entries = NULL;
+		return true;
+	}
+
+	FILE * trace = fopen("replay_trace.csv", "w");
+	if(trace) fprintf(trace, "wall_s,log_s,kill,ch0,ch3,ch6\n");
+
+	BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
+
 	struct timespec ts_start;
 	clock_gettime(CLOCK_MONOTONIC, &ts_start);
 
-	bool paused       = false;
-	float pause_offset = 0.0f;  // accumulated pause time
-	struct timespec ts_pause_start;
-
-	float log_offset = 0.0f;    // seek offset from user < / >
-
 	uint32_t idx = 0;
-	bool     quit_program = false;
-	bool     stop_replay  = false;
+	bool     killed = false;
+	struct timespec next = ts_start;
+	uint32_t n_tx = 0;
 
-	while(!stop_replay && !quit_program && idx < win_count) {
-		// ── handle keyboard ──────────────────────────────────────────
+	while(idx < win_count) {
 		if(replayInputAvailable()) {
-			char ch = getchar();
-
-			if(ch == KEY_ESC) {
-				stop_replay = true;
-			} else if(ch == KEY_CTRL_C || ch == 'q') {
-				quit_program = true;
-			} else if(ch == KEY_SPACE) {
-				if(paused) {
-					struct timespec ts_now;
-					clock_gettime(CLOCK_MONOTONIC, &ts_now);
-					pause_offset += (ts_now.tv_sec - ts_pause_start.tv_sec)
-						+ (ts_now.tv_nsec - ts_pause_start.tv_nsec) / 1e9f;
-					paused = false;
-				} else {
-					clock_gettime(CLOCK_MONOTONIC, &ts_pause_start);
-					paused = true;
-				}
-			} else if(ch == '>' || ch == '.') {
-				log_offset += SKIP_SEC;
-			} else if(ch == '<' || ch == ',') {
-				log_offset -= SKIP_SEC;
-			}
-		}
-
-		if(paused) {
-			if(idx < win_count)
-				BRIDGE_SendActuatorPkt(1, win_entries[idx].usec);
-
-			printProgress(win_entries[idx].time_s - start_time, duration,
-					win_entries[idx].usec, true);
-			usleep(20000);
-			continue;
-		}
-
-		// ── compute current log time ─────────────────────────────────
-		struct timespec ts_now;
-		clock_gettime(CLOCK_MONOTONIC, &ts_now);
-
-		float wall_elapsed = (ts_now.tv_sec - ts_start.tv_sec)
-			+ (ts_now.tv_nsec - ts_start.tv_nsec) / 1e9f;
-		float play_time = wall_elapsed - pause_offset + log_offset;
-
-		float target_log_time = start_time + play_time;
-
-		// clamp to window
-		if(target_log_time < start_time) {
-			log_offset += (start_time - target_log_time);
-			target_log_time = start_time;
-		}
-		if(target_log_time > end_time) {
-			// past the end of the window – done
+			getchar();
+			killed = true;
 			break;
 		}
 
-		// ── advance index to match target time ───────────────────────
+		struct timespec ts_now;
+		clock_gettime(CLOCK_MONOTONIC, &ts_now);
+		float target_log_time = start_time + (ts_now.tv_sec - ts_start.tv_sec)
+			+ (ts_now.tv_nsec - ts_start.tv_nsec) / 1e9f;
+		if(target_log_time > end_time)
+			break;
+
 		while(idx < win_count - 1 && win_entries[idx + 1].time_s <= target_log_time)
 			idx++;
-		while(idx > 0 && win_entries[idx].time_s > target_log_time)
-			idx--;
 
-		// ── send actuator command ────────────────────────────────────
+		while(kill_idx < n_kill && kill_entries[kill_idx].time_s <= target_log_time) {
+			kill_state = kill_entries[kill_idx++].value;
+			BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
+		}
+
 		BRIDGE_SendActuatorPkt(1, win_entries[idx].usec);
+		simulatedCANRead(1);
+		if(!comm_interface->isConnected()) {
+			printf("\n\n\n*** LINK TO CAN BRIDGE LOST at log t %.2f s - PSD stops commanding after 25 ms, cut power if needed\n",
+					win_entries[idx].time_s);
+			break;
+		}
 
-		// ── display ──────────────────────────────────────────────────
-		printProgress(win_entries[idx].time_s - start_time, duration,
-				win_entries[idx].usec, false);
+		if(trace) {
+			struct timespec ts_wall;
+			clock_gettime(CLOCK_REALTIME, &ts_wall);
+			fprintf(trace, "%.4f,%.4f,%.0f,%u,%u,%u\n",
+					ts_wall.tv_sec + ts_wall.tv_nsec / 1e9, win_entries[idx].time_s, kill_state,
+					win_entries[idx].usec[0], win_entries[idx].usec[3], win_entries[idx].usec[6]);
+		}
 
-		// ── sleep to maintain ~100 Hz loop rate ──────────────────────
-		usleep(10000);
+		if((n_tx++ % 10) == 0) {
+			printProgress(win_entries[idx].time_s - start_time, duration,
+					win_entries[idx].usec, false);
+			printf("\033[2B\r\033[K  log t %.2f s  engine kill %.0f\033[2A\r",
+					win_entries[idx].time_s, kill_state);
+			fflush(stdout);
+		}
+
+		next.tv_nsec += REPLAY_PERIOD_NS;
+		if(next.tv_nsec >= 1000000000L) {
+			next.tv_nsec -= 1000000000L;
+			next.tv_sec++;
+		}
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 	}
 
-	// ── cleanup: always send safety-off on exit ──────────────────────────
-	printf("\n\n");
-	sendSafetyOff();
-
-	if(quit_program) {
-		printf("Replay stopped – motors off, quitting.\n");
-		running = false;
-		free(entries);
-		return false;
-	}
-
-	if(stop_replay) {
-		printf("Replay stopped – motors off, returning to menu.\n");
-	} else {
-		printf("Replay complete – motors off.\n");
-	}
+	printf("\n\n\n%s\n", killed ? "KILL - motors 1000, engine kill ..." : "Replay complete, engine kill ...");
+	fflush(stdout);
+	sendSafetyOff(win_entries[idx].usec);
+	if(trace) fclose(trace);
+	printf("Done, trace in replay_trace.csv\n");
 
 	free(entries);
+	free(kill_entries);
+	kill_entries = NULL;
 	return true;
 }

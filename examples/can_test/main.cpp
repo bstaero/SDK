@@ -93,7 +93,8 @@ int main(int argc, char *argv[])
 
 	uint8_t comm_type = COMM_UNKNOWN;
 
-	char param[3][32];
+	char param[3][BST_MAX_DEV_LENGTH];
+	bzero(param, sizeof(param));
 
 	char outfile[132];
 
@@ -110,32 +111,42 @@ int main(int argc, char *argv[])
 
 	int c;
 	int option_index = 0;
-	while ((c = getopt_long(argc, argv, "ab:d:f:i:o:p:t:x:h", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, "ab:d:f:i:m:o:p:t:x:h", long_options, &option_index)) != -1) {
 		switch(c) {
 			case 'a':
 				auto_test = true;
 				break;
 			case 'b':
-				strcpy(&param[1][0],optarg);
+				strncpy(&param[1][0],optarg,BST_MAX_DEV_LENGTH-1);
 				comm_type != COMM_SOCKET ? comm_type = COMM_SERIAL : comm_type = COMM_INVALID;
 				break;
 			case 'd':
-				strcpy(&param[0][0],optarg);
+				strncpy(&param[0][0],optarg,BST_MAX_DEV_LENGTH-1);
 				comm_type != COMM_SOCKET ? comm_type = COMM_SERIAL : comm_type = COMM_INVALID;
 				break;
 			case 'f':
 				strncpy(log_filename, optarg, sizeof(log_filename)-1);
 				break;
 			case 'i':
-				strcpy(&param[0][0],optarg);
+				strncpy(&param[0][0],optarg,BST_MAX_DEV_LENGTH-1);
 				comm_type != COMM_SERIAL ? comm_type = COMM_SOCKET : comm_type = COMM_INVALID;
 				strcpy(&param[2][0],"TCP:CLIENT");
 				break;
 			case 'p':
-				strcpy(&param[1][0],optarg);
+				strncpy(&param[1][0],optarg,BST_MAX_DEV_LENGTH-1);
 				comm_type != COMM_SERIAL ? comm_type = COMM_SOCKET : comm_type = COMM_INVALID;
 				strcpy(&param[2][0],"TCP:CLIENT");
 				break;
+			case 'm': {
+				replay_motor_mask = 0;
+				char * tok = strtok(optarg, ",");
+				while(tok) {
+					int ch = atoi(tok);
+					if(ch >= 0 && ch < 16) replay_motor_mask |= (1 << ch);
+					tok = strtok(NULL, ",");
+				}
+				break;
+			}
 			case 'o':
 				strcpy(outfile,optarg);
 				break;
@@ -234,6 +245,7 @@ void printHelp() {
 	printf("    --ss hh:mm:ss           : replay start time (relative to log start)\n");
 	printf("    --tt hh:mm:ss           : replay stop time (relative to log start)\n");
 	printf("    --dd hh:mm:ss           : replay duration (from start time)\n");
+	printf("    -m <ch,ch,...>          : motor channels, held at 1000 on kill (default 0,3,6)\n");
 	printf("\n");
 	printf("  -h        Print this help\n");
 	exit(0);
