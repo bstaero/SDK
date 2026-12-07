@@ -20,6 +20,9 @@
 #include <stdlib.h>
 
 #include "test.h"
+#include "log_replay.h"
+
+#include <time.h>
 #include "main.h"
 #include "structs.h"
 
@@ -143,7 +146,15 @@ void updateTemperature(float system_time,
 }
 
 void updateSupply(float system_time,
-		float voltage, float current, float coulomb_count, float temperature) {}
+		float voltage, float current, float coulomb_count, float temperature) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	replay_supply.voltage       = voltage;
+	replay_supply.current       = current;
+	replay_supply.coulomb_count = coulomb_count;
+	replay_supply.t             = ts.tv_sec + ts.tv_nsec / 1e9;
+	replay_supply.n++;
+}
 
 void updateOrientation(float system_time,
 		float q[4]) {}

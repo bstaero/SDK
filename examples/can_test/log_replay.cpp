@@ -42,6 +42,12 @@ float replay_start_s = -1.0f;
 float replay_stop_s  = -1.0f;
 uint16_t replay_motor_mask = (1 << 0) | (1 << 3) | (1 << 6);
 
+ReplaySupply_t replay_supply = {0.0f, 0.0f, 0.0f, 0.0, 0};
+uint8_t  replay_cells    = 0;
+uint16_t replay_repeat   = 1;
+float    replay_rest_s   = 20.0f;
+float    replay_min_cell = 3.0f;
+
 // ── log entry ────────────────────────────────────────────────────────────────
 typedef struct {
 	float    time_s;       // seconds from State_t.system_time
@@ -219,6 +225,99 @@ static void sendSafetyOff(const uint16_t * last)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+//  battery display and resting voltage check
+// ─────────────────────────────────────────────────────────────────────────────
+#define SUPPLY_STALE_S   2.0
+#define REST_AVG_S       3.0f
+#define FIRST_REST_S     3.0f
+
+static double monoNow(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void formatBattery(char * buf, size_t len)
+{
+	if(replay_supply.n == 0) {
+		snprintf(buf, len, "BATT no data");
+		return;
+	}
+	int n = snprintf(buf, len, "BATT %5.1f V %5.1f A", replay_supply.voltage, replay_supply.current);
+	if(replay_cells > 0 && n > 0 && (size_t)n < len) {
+		float cell = replay_supply.voltage / replay_cells;
+		float pct  = (cell - 3.0f) / 1.2f * 100.0f;
+		if(pct < 0.0f)   pct = 0.0f;
+		if(pct > 100.0f) pct = 100.0f;
+		n += snprintf(buf + n, len - n, "  %.2f V/cell  ~%3.0f%% (V est)", cell, pct);
+	}
+	if(replay_supply.coulomb_count > 0.0f && n > 0 && (size_t)n < len)
+		n += snprintf(buf + n, len - n, "  %.0f mAh", replay_supply.coulomb_count);
+	if(monoNow() - replay_supply.t > SUPPLY_STALE_S && n > 0 && (size_t)n < len)
+		snprintf(buf + n, len - n, "  STALE %.0f s", monoNow() - replay_supply.t);
+}
+
+// motors 1000 and engine kill held for rest_s, then the voltage averaged over
+// the last REST_AVG_S must be at least replay_min_cell per cell
+static bool restCheck(const uint16_t * last, float rest_s)
+{
+	uint16_t usec[16];
+	for(uint8_t ch = 0; ch < 16; ch++)
+		usec[ch] = (replay_motor_mask & (1 << ch)) ? 1000 : last[ch];
+
+	double t0 = monoNow(), last_kill = 0.0;
+	float  sum = 0.0f;
+	uint32_t n = 0, seen = replay_supply.n;
+	char batt[128];
+
+	printf("\nResting %.0f s, motors off, ANY KEY to stop ...\n", rest_s);
+	while(monoNow() - t0 < rest_s) {
+		if(replayInputAvailable()) {
+			getchar();
+			printf("\nStopped during rest.\n");
+			return false;
+		}
+		double now = monoNow();
+		BRIDGE_SendActuatorPkt(1, usec);
+		if(now - last_kill > 0.25) {
+			BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, 1.0f);
+			last_kill = now;
+		}
+		simulatedCANRead(1);
+		if(!comm_interface->isConnected()) {
+			printf("\n*** LINK TO CAN BRIDGE LOST during rest\n");
+			return false;
+		}
+		if(replay_supply.n != seen) {
+			seen = replay_supply.n;
+			if(now - t0 >= rest_s - REST_AVG_S) {
+				sum += replay_supply.voltage;
+				n++;
+			}
+		}
+		formatBattery(batt, sizeof(batt));
+		printf("\r\033[K  %4.1f s  %s", rest_s - (now - t0), batt);
+		fflush(stdout);
+		usleep(20000);
+	}
+	printf("\n");
+
+	if(n == 0) {
+		printf("No battery data from the PSD while resting, stopping.\n");
+		return false;
+	}
+	float rest_v = sum / n, cell = rest_v / replay_cells;
+	if(cell < replay_min_cell) {
+		printf("Resting battery %.2f V = %.3f V/cell, below %.2f V/cell, stopping.\n",
+				rest_v, cell, replay_min_cell);
+		return false;
+	}
+	printf("Resting battery %.2f V = %.3f V/cell, ok (min %.2f V/cell).\n", rest_v, cell, replay_min_cell);
+	return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  printProgress  –  single-line progress bar + 16 channel values
 // ─────────────────────────────────────────────────────────────────────────────
 static void printProgress(float cur_s, float total_s,
@@ -342,7 +441,13 @@ bool runLogReplay(const char * filename)
 	printf("Motor channels:");
 	for(uint8_t ch = 0; ch < 16; ch++)
 		if(replay_motor_mask & (1 << ch)) printf(" %u", ch);
-	printf("\n\n  ANY KEY : KILL (motors 1000 + engine kill), back to menu\n");
+	printf("\n");
+	if(replay_cells > 0)
+		printf("Runs: %u, %u cell battery, rest %.0f s between runs, stop below %.2f V/cell resting\n",
+				replay_repeat, replay_cells, replay_rest_s, replay_min_cell);
+	else
+		printf("Runs: 1, no battery check (-c <cells> to enable)\n");
+	printf("\n  ANY KEY : KILL (motors 1000 + engine kill), back to menu\n");
 	printf("\nPress ENTER to start, any other key to cancel ...\n");
 	fflush(stdout);
 	while(!replayInputAvailable()) {
@@ -366,77 +471,99 @@ bool runLogReplay(const char * filename)
 	}
 
 	FILE * trace = fopen("replay_trace.csv", "w");
-	if(trace) fprintf(trace, "wall_s,log_s,kill,ch0,ch3,ch6\n");
+	if(trace) fprintf(trace, "wall_s,run,log_s,kill,ch0,ch3,ch6,batt_v,batt_a\n");
 
-	BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
-
-	struct timespec ts_start;
-	clock_gettime(CLOCK_MONOTONIC, &ts_start);
-
+	const float    kill_state0 = kill_state;
+	const uint32_t kill_idx0   = kill_idx;
 	uint32_t idx = 0;
-	bool     killed = false;
-	struct timespec next = ts_start;
-	uint32_t n_tx = 0;
+	bool     stop = false;
+	char     batt[128];
 
-	while(idx < win_count) {
-		if(replayInputAvailable()) {
-			getchar();
-			killed = true;
-			break;
-		}
-
-		struct timespec ts_now;
-		clock_gettime(CLOCK_MONOTONIC, &ts_now);
-		float target_log_time = start_time + (ts_now.tv_sec - ts_start.tv_sec)
-			+ (ts_now.tv_nsec - ts_start.tv_nsec) / 1e9f;
-		if(target_log_time > end_time)
+	for(uint16_t run = 1; run <= replay_repeat && !stop; run++) {
+		if(replay_cells > 0 &&
+				!restCheck(win_entries[idx].usec, run == 1 ? FIRST_REST_S : replay_rest_s))
 			break;
 
-		while(idx < win_count - 1 && win_entries[idx + 1].time_s <= target_log_time)
-			idx++;
+		printf("\n=== run %u / %u ===\n\n", run, replay_repeat);
+		kill_state = kill_state0;
+		kill_idx   = kill_idx0;
+		BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
 
-		while(kill_idx < n_kill && kill_entries[kill_idx].time_s <= target_log_time) {
-			kill_state = kill_entries[kill_idx++].value;
-			BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
-		}
+		struct timespec ts_start;
+		clock_gettime(CLOCK_MONOTONIC, &ts_start);
 
-		BRIDGE_SendActuatorPkt(1, win_entries[idx].usec);
-		simulatedCANRead(1);
-		if(!comm_interface->isConnected()) {
-			printf("\n\n\n*** LINK TO CAN BRIDGE LOST at log t %.2f s - PSD stops commanding after 25 ms, cut power if needed\n",
-					win_entries[idx].time_s);
-			break;
-		}
+		idx = 0;
+		bool killed = false;
+		struct timespec next = ts_start;
+		uint32_t n_tx = 0;
 
-		if(trace) {
-			struct timespec ts_wall;
-			clock_gettime(CLOCK_REALTIME, &ts_wall);
-			fprintf(trace, "%.4f,%.4f,%.0f,%u,%u,%u\n",
-					ts_wall.tv_sec + ts_wall.tv_nsec / 1e9, win_entries[idx].time_s, kill_state,
-					win_entries[idx].usec[0], win_entries[idx].usec[3], win_entries[idx].usec[6]);
-		}
+		while(idx < win_count) {
+			if(replayInputAvailable()) {
+				getchar();
+				killed = true;
+				break;
+			}
 
-		if((n_tx++ % 10) == 0) {
-			printProgress(win_entries[idx].time_s - start_time, duration,
-					win_entries[idx].usec, false);
-			printf("\033[2B\r\033[K  log t %.2f s  engine kill %.0f\033[2A\r",
-					win_entries[idx].time_s, kill_state);
-			fflush(stdout);
-		}
+			struct timespec ts_now;
+			clock_gettime(CLOCK_MONOTONIC, &ts_now);
+			float target_log_time = start_time + (ts_now.tv_sec - ts_start.tv_sec)
+				+ (ts_now.tv_nsec - ts_start.tv_nsec) / 1e9f;
+			if(target_log_time > end_time)
+				break;
 
-		next.tv_nsec += REPLAY_PERIOD_NS;
-		if(next.tv_nsec >= 1000000000L) {
-			next.tv_nsec -= 1000000000L;
-			next.tv_sec++;
+			while(idx < win_count - 1 && win_entries[idx + 1].time_s <= target_log_time)
+				idx++;
+
+			while(kill_idx < n_kill && kill_entries[kill_idx].time_s <= target_log_time) {
+				kill_state = kill_entries[kill_idx++].value;
+				BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
+			}
+
+			BRIDGE_SendActuatorPkt(1, win_entries[idx].usec);
+			simulatedCANRead(1);
+			if(!comm_interface->isConnected()) {
+				printf("\n\n\n*** LINK TO CAN BRIDGE LOST at log t %.2f s - PSD stops commanding after 25 ms, cut power if needed\n",
+						win_entries[idx].time_s);
+				killed = true;
+				break;
+			}
+
+			if(trace) {
+				struct timespec ts_wall;
+				clock_gettime(CLOCK_REALTIME, &ts_wall);
+				fprintf(trace, "%.4f,%u,%.4f,%.0f,%u,%u,%u,%.2f,%.2f\n",
+						ts_wall.tv_sec + ts_wall.tv_nsec / 1e9, run, win_entries[idx].time_s, kill_state,
+						win_entries[idx].usec[0], win_entries[idx].usec[3], win_entries[idx].usec[6],
+						replay_supply.voltage, replay_supply.current);
+			}
+
+			if((n_tx++ % 10) == 0) {
+				printProgress(win_entries[idx].time_s - start_time, duration,
+						win_entries[idx].usec, false);
+				formatBattery(batt, sizeof(batt));
+				printf("\033[2B\r\033[K  run %u/%u  log t %.2f s  engine kill %.0f  %s\033[2A\r",
+						run, replay_repeat, win_entries[idx].time_s, kill_state, batt);
+				fflush(stdout);
+			}
+
+			next.tv_nsec += REPLAY_PERIOD_NS;
+			if(next.tv_nsec >= 1000000000L) {
+				next.tv_nsec -= 1000000000L;
+				next.tv_sec++;
+			}
+			clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 		}
-		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+		if(idx >= win_count) idx = win_count - 1;
+
+		printf("\n\n\n%s\n", killed ? "KILL - motors 1000, engine kill ..." : "Run complete, engine kill ...");
+		fflush(stdout);
+		sendSafetyOff(win_entries[idx].usec);
+		stop = killed;
 	}
 
-	printf("\n\n\n%s\n", killed ? "KILL - motors 1000, engine kill ..." : "Replay complete, engine kill ...");
-	fflush(stdout);
-	sendSafetyOff(win_entries[idx].usec);
 	if(trace) fclose(trace);
-	printf("Done, trace in replay_trace.csv\n");
+	formatBattery(batt, sizeof(batt));
+	printf("Done, %s, trace in replay_trace.csv\n", batt);
 
 	free(entries);
 	free(kill_entries);
