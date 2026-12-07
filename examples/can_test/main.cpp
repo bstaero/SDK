@@ -106,12 +106,14 @@ int main(int argc, char *argv[])
 		{"ss", required_argument, 0, 0x100},
 		{"tt", required_argument, 0, 0x101},
 		{"dd", required_argument, 0, 0x102},
+		{"rest", required_argument, 0, 0x103},
+		{"min-cell", required_argument, 0, 0x104},
 		{0, 0, 0, 0}
 	};
 
 	int c;
 	int option_index = 0;
-	while ((c = getopt_long(argc, argv, "ab:d:f:i:m:o:p:t:x:h", long_options, &option_index)) != -1) {
+	while ((c = getopt_long(argc, argv, "ab:c:d:f:i:m:n:o:p:t:x:h", long_options, &option_index)) != -1) {
 		switch(c) {
 			case 'a':
 				auto_test = true;
@@ -159,10 +161,27 @@ int main(int argc, char *argv[])
 			case 0x102: // --dd
 				dd_duration = parseTimeStr(optarg);
 				break;
+			case 0x103:
+				replay_rest_s = atof(optarg);
+				break;
+			case 0x104:
+				replay_min_cell = atof(optarg);
+				break;
+			case 'c':
+				replay_cells = atoi(optarg);
+				break;
+			case 'n':
+				replay_repeat = atoi(optarg) > 0 ? atoi(optarg) : 1;
+				break;
 			default:
 				printHelp();
 				break;
 		}
+	}
+
+	if(replay_repeat > 1 && replay_cells == 0) {
+		printf("ERROR: -n %u needs -c <cells> for the resting battery check\n", replay_repeat);
+		exit(1);
 	}
 
 	// --dd converts to --tt (stop = start + duration)
@@ -246,6 +265,10 @@ void printHelp() {
 	printf("    --tt hh:mm:ss           : replay stop time (relative to log start)\n");
 	printf("    --dd hh:mm:ss           : replay duration (from start time)\n");
 	printf("    -m <ch,ch,...>          : motor channels, held at 1000 on kill (default 0,3,6)\n");
+	printf("    -c <cells>              : battery cell count, shows V/cell and checks the resting voltage\n");
+	printf("    -n <runs>               : repeat the replay, needs -c (default 1)\n");
+	printf("    --rest <s>              : rest between runs, motors off (default 20)\n");
+	printf("    --min-cell <V>          : stop if the resting voltage is below this per cell (default 3.0)\n");
 	printf("\n");
 	printf("  -h        Print this help\n");
 	exit(0);
