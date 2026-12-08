@@ -41,6 +41,7 @@ using namespace bst::comms;
 float replay_start_s = -1.0f;
 float replay_stop_s  = -1.0f;
 uint16_t replay_motor_mask = (1 << 0) | (1 << 3) | (1 << 6);
+volatile float psd_engine_kill = -1.0f;
 
 ReplaySupply_t replay_supply = {0.0f, 0.0f, 0.0f, 0.0, 0};
 uint8_t  replay_cells    = 0;
@@ -65,7 +66,7 @@ static uint32_t         n_kill = 0;
 // ── forward declarations ─────────────────────────────────────────────────────
 static bool     parseLogFile(const char * filename,
                              LogActuatorEntry_t ** entries, uint32_t * count);
-static void     sendSafetyOff(const uint16_t * last);
+static bool     sendSafetyOff(const uint16_t * last);
 static void     printProgress(float cur_s, float total_s,
                               const uint16_t * usec, bool paused);
 static bool     replayInputAvailable(void);
@@ -75,6 +76,9 @@ static bool     replayInputAvailable(void);
 
 // 2050 VTOL ACTUATOR_TASK_INTERVAL
 #define REPLAY_PERIOD_NS 3000000L
+#define KILL_RESEND_S    0.05f
+#define SAFETY_MIN_S     0.5f
+#define SAFETY_MAX_S     3.0f
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  parseLogFile  –  read a BST .bin log and extract actuator entries
@@ -219,20 +223,23 @@ static bool parseLogFile(const char * filename,
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  sendSafetyOff  –  motors to 1000, servos hold, engine kill until the PSD
-//  has had time to drop the ESC enables (it waits up to 1 s for the disarm)
+//  reports the ESC enables dropped (it waits up to 1 s for the disarm)
 // ─────────────────────────────────────────────────────────────────────────────
-static void sendSafetyOff(const uint16_t * last)
+static bool sendSafetyOff(const uint16_t * last)
 {
 	uint16_t usec[16];
 	for(uint8_t ch = 0; ch < 16; ch++)
 		usec[ch] = (replay_motor_mask & (1 << ch)) ? 1000 : last[ch];
 
-	for(int n = 0; n < 75; n++) {
+	psd_engine_kill = -1.0f;
+	for(float t = 0.0f; t < SAFETY_MAX_S; t += 0.02f) {
 		BRIDGE_SendActuatorPkt(1, usec);
 		BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, 1.0f);
 		simulatedCANRead(1);
+		if(t >= SAFETY_MIN_S && psd_engine_kill == 1.0f) return true;
 		usleep(20000);
 	}
+	return false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -482,7 +489,7 @@ bool runLogReplay(const char * filename)
 	}
 
 	FILE * trace = fopen("replay_trace.csv", "w");
-	if(trace) fprintf(trace, "wall_s,run,log_s,kill,ch0,ch3,ch6,batt_v,batt_a\n");
+	if(trace) fprintf(trace, "wall_s,run,log_s,kill,psd_kill,ch0,ch3,ch6,batt_v,batt_a\n");
 
 	const float    kill_state0 = kill_state;
 	const uint32_t kill_idx0   = kill_idx;
@@ -498,7 +505,7 @@ bool runLogReplay(const char * filename)
 		printf("\n=== run %u / %u ===\n\n", run, replay_repeat);
 		kill_state = kill_state0;
 		kill_idx   = kill_idx0;
-		BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
+		float last_kill_tx = -1.0f;
 
 		struct timespec ts_start;
 		clock_gettime(CLOCK_MONOTONIC, &ts_start);
@@ -527,7 +534,15 @@ bool runLogReplay(const char * filename)
 
 			while(kill_idx < n_kill && kill_entries[kill_idx].time_s <= target_log_time) {
 				kill_state = kill_entries[kill_idx++].value;
+				last_kill_tx = -1.0f;
+			}
+
+			// like updateEngineKill, resend until the psd reports the same state
+			float run_s = target_log_time - start_time;
+			if(psd_engine_kill != kill_state &&
+					(last_kill_tx < 0.0f || run_s - last_kill_tx >= KILL_RESEND_S)) {
 				BRIDGE_SendCommandPkt(1, CMD_ENGINE_KILL, kill_state);
+				last_kill_tx = run_s;
 			}
 
 			BRIDGE_SendActuatorPkt(1, win_entries[idx].usec);
@@ -542,8 +557,8 @@ bool runLogReplay(const char * filename)
 			if(trace) {
 				struct timespec ts_wall;
 				clock_gettime(CLOCK_REALTIME, &ts_wall);
-				fprintf(trace, "%.4f,%u,%.4f,%.0f,%u,%u,%u,%.2f,%.2f\n",
-						ts_wall.tv_sec + ts_wall.tv_nsec / 1e9, run, win_entries[idx].time_s, kill_state,
+				fprintf(trace, "%.4f,%u,%.4f,%.0f,%.0f,%u,%u,%u,%.2f,%.2f\n",
+						ts_wall.tv_sec + ts_wall.tv_nsec / 1e9, run, win_entries[idx].time_s, kill_state, psd_engine_kill,
 						win_entries[idx].usec[0], win_entries[idx].usec[3], win_entries[idx].usec[6],
 						replay_supply.voltage, replay_supply.current);
 			}
@@ -552,8 +567,8 @@ bool runLogReplay(const char * filename)
 				printProgress(win_entries[idx].time_s - start_time, duration,
 						win_entries[idx].usec, false);
 				formatBattery(batt, sizeof(batt));
-				printf("\033[2B\r\033[K  run %u/%u  log t %.2f s  engine kill %.0f  %s\033[2A\r",
-						run, replay_repeat, win_entries[idx].time_s, kill_state, batt);
+				printf("\033[2B\r\033[K  run %u/%u  log t %.2f s  engine kill %.0f  psd %.0f  %s\033[2A\r",
+						run, replay_repeat, win_entries[idx].time_s, kill_state, psd_engine_kill, batt);
 				fflush(stdout);
 			}
 
@@ -568,8 +583,13 @@ bool runLogReplay(const char * filename)
 
 		printf("\n\n\n%s\n", killed ? "KILL - motors 1000, engine kill ..." : "Run complete, engine kill ...");
 		fflush(stdout);
-		sendSafetyOff(win_entries[idx].usec);
-		stop = killed;
+		if(sendSafetyOff(win_entries[idx].usec)) {
+			printf("PSD confirmed engine kill, ESC power off\n");
+			stop = killed;
+		} else {
+			printf("*** PSD DID NOT CONFIRM ENGINE KILL - ESCs may still be powered and armed, cut power\n");
+			stop = true;
+		}
 	}
 
 	if(trace) fclose(trace);

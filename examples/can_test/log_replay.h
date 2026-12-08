@@ -25,6 +25,8 @@
 extern float replay_start_s;
 extern float replay_stop_s;
 extern uint16_t replay_motor_mask;
+// engine kill the PSD last reported, -1 = not heard yet
+extern volatile float psd_engine_kill;
 
 // Battery from the PSD supply packet, and the repeat / resting voltage check
 typedef struct {

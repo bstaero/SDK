@@ -205,7 +205,9 @@ void handleDeployTubeCmd(float system_time,
 		uint8_t id,
 		float value) {}
 
-void handleControlCmd(float ts, uint8_t id, float value) {}
+void handleControlCmd(float ts, uint8_t id, float value) {
+	if(id == CMD_ENGINE_KILL) psd_engine_kill = value;
+}
 
 void updateGPSSVIN(
 		uint32_t time_elapsed,
