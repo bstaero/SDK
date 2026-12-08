@@ -123,7 +123,7 @@ static bool parseLogFile(const char * filename,
 			if(pkt_type == ACTUATORS_VALUES && pkt_size == 32)
 				n_act++;
 			if(pkt_type == CONTROL_COMMAND && pkt_size == sizeof(Command_t)
-					&& buf[i+6] == CMD_ENGINE_KILL)
+					&& (buf[i+6] == CMD_ENGINE_KILL || buf[i+6] == CMD_FLIGHT_MODE))
 				n_kill++;
 
 			i += total;
@@ -152,6 +152,7 @@ static bool parseLogFile(const char * filename,
 
 	// ── second pass: extract ──────────────────────────────────────────────
 	float    last_state_time = 0.0f;
+	float    log_kill = 1.0f, flight_mode = -1.0f, last_psd_kill = 1.0f;
 	uint32_t idx = 0;
 	i = 0;
 	while(i < file_size - 8) {
@@ -167,11 +168,21 @@ static bool parseLogFile(const char * filename,
 				memcpy(&last_state_time, &buf[i+6], sizeof(float));
 			}
 
+			// the ap keeps the escs powered in launch (updateEngineKill), replay what the psd saw
 			if(pkt_type == CONTROL_COMMAND && pkt_size == sizeof(Command_t)
-					&& buf[i+6] == CMD_ENGINE_KILL && kidx < n_kill) {
-				kill_entries[kidx].time_s = last_state_time;
-				memcpy(&kill_entries[kidx].value, &buf[i+7], sizeof(float));
-				kidx++;
+					&& (buf[i+6] == CMD_ENGINE_KILL || buf[i+6] == CMD_FLIGHT_MODE)) {
+				float value;
+				memcpy(&value, &buf[i+7], sizeof(float));
+				if(buf[i+6] == CMD_ENGINE_KILL) log_kill = value;
+				else flight_mode = value;
+
+				float psd_kill = (log_kill > 0.0f && flight_mode != FLIGHT_MODE_LAUNCH) ? 1.0f : 0.0f;
+				if(psd_kill != last_psd_kill && kidx < n_kill) {
+					kill_entries[kidx].time_s = last_state_time;
+					kill_entries[kidx].value  = psd_kill;
+					kidx++;
+					last_psd_kill = psd_kill;
+				}
 			}
 
 			// Actuators_t – int16_t usec[16]
