@@ -48,6 +48,10 @@ def main():
     lo = -np.inf if a.start is None else a.start
     hi = np.inf if a.stop is None else a.stop
 
+    # commands are only logged when they change, carry their state into the window
+    prior = {r[2][0]: r for r in recs if r[0] < lo and r[1] == 0}
+    recs = [(lo, 0, r[2]) for r in prior.values()] + recs
+
     n_act = n_cmd = 0
     with open(a.out, 'wb') as f:
         for t, kind, data in recs:
