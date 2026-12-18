@@ -1790,7 +1790,7 @@ typedef struct _TelemetryPosition_t {
 	int64_t longitude;  // [deg * 1e16]
 	int32_t altitude;  // [m * 1000] - mean sea level
 	int32_t gps_altitude;  // [m * 1000] - mean sea level
-	int32_t height;  // [m * 1000] - above ground level
+	int32_t height;  // [m * 100] - above ground level
 	uint16_t laser_distance;  // [m * 100]
 	int16_t velocity[3];  // [m/s * 100]
 	int16_t acceleration[3];  // [m/s^2 * 100]

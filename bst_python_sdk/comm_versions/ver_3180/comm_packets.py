@@ -3733,7 +3733,7 @@ class TelemetryPosition:
 		self.gps_altitude = struct.unpack_from('<i',buf,offset)[0]/ 1000
 		offset = offset + struct.calcsize('<i')
 
-		self.height = struct.unpack_from('<i',buf,offset)[0]/ 1000
+		self.height = struct.unpack_from('<i',buf,offset)[0]/ 100
 		offset = offset + struct.calcsize('<i')
 
 		self.laser_distance = struct.unpack_from('<H',buf,offset)[0]/ 100
