@@ -33,13 +33,14 @@ with open("README.md", "r") as readme:
 
 setup_args = dict(
     name="BSTPythonSDK",
-    version="3.23.0.dev1",
+    version="3.23.0.dev3",
     author="Black Swift Technologies",
     author_email="ben.busby@blackswifttech.com",
     description="BST Flight Management SDK",
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/bstaero/sdk",
+    license="MPL-2.0",
     packages=find_packages(),
     install_requires=["numpy", "scipy", "h5netcdf", "lxml"],
     ext_modules=[parser_module],
@@ -48,7 +49,7 @@ setup_args = dict(
     setup_requires=["setuptools", "wheel", "swig"],
     classifiers=[
         "Programming Language :: Python :: 3",
-        "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
+        "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)",
         "Operating System :: OS Independent",
     ],
 )
