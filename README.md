@@ -4,7 +4,7 @@ Official SDK for the Black Swift Technologies SwiftCore flight management system
 
 **Version:** 3.23.0
 **Website:** https://bst.aero
-**License:** GNU General Public License v2
+**License:** [Mozilla Public License 2.0](LICENSE)
 
 ## Overview
 
@@ -311,3 +311,7 @@ Supports protocol versions 3.11.0 through 3.23.0. Version is automatically detec
 
 - [GitLab Issues](https://gitlab.com/bstaero/sdk/-/issues)
 - [Documentation Wiki](https://gitlab.com/bstaero/sdk/-/wikis/home)
+
+## License
+
+The SDK, including the BST protocol definitions, the C/C++ libraries, the Python SDK and the examples, is licensed under the [Mozilla Public License 2.0](LICENSE). Applications that use the SDK can be under any license, including proprietary; changes to the SDK's own files that you distribute must be made available under the MPL. The SwiftCore autopilot firmware is not part of the SDK and is not covered by this license.
