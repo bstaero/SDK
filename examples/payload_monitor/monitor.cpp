@@ -218,7 +218,7 @@ static int decodePosition(const uint8_t * d, uint16_t size, char out[][120], int
 	if(n<max) snprintf(out[n++],120,"  longitude     %s deg",   fd(tv_i64(p.longitude,1e16),"%+.7f"));
 	if(n<max) snprintf(out[n++],120,"  altitude      %s m MSL", fd(tv_i32(p.altitude,1000.0),"%.3f"));
 	if(n<max) snprintf(out[n++],120,"  gps_altitude  %s m MSL", fd(tv_i32(p.gps_altitude,1000.0),"%.3f"));
-	if(n<max) snprintf(out[n++],120,"  height (AGL)  %s m",     fd(tv_i32(p.height,1000.0),"%.3f"));
+	if(n<max) snprintf(out[n++],120,"  height (AGL)  %s m",     fd(tv_i32(p.height,100.0),"%.2f"));
 	if(n<max) snprintf(out[n++],120,"  laser_dist    %s m",     fd(tv_u16(p.laser_distance,100.0),"%.2f"));
 	if(n<max) snprintf(out[n++],120,"  velocity      <%s %s %s> m/s",
 			fd(tv_i16(p.velocity[0],100.0),"%+.2f"), fd(tv_i16(p.velocity[1],100.0),"%+.2f"), fd(tv_i16(p.velocity[2],100.0),"%+.2f"));
