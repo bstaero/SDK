@@ -91,7 +91,7 @@ static void sendToTak(uint32_t address, Aircraft_t & ac) {
 	else
 		snprintf(callsign, sizeof(callsign), "BST-%08X", address);
 	snprintf(remarks, sizeof(remarks), "AGL %.1f m, batt %.0f%%, sats %u",
-			pos.height / 1000.0, ac.system.batt_percent / 100.0, ac.system.satellites);
+			pos.height / 100.0, ac.system.batt_percent / 100.0, ac.system.satellites);
 
 	TakTrack_t track;
 	track.uid       = uid;
